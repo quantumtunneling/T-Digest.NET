@@ -1,5 +1,4 @@
-﻿using C5;
-using System;
+﻿using System;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -10,7 +9,7 @@ using System.Diagnostics;
 namespace StatsLib {
 
     public class TDigest {
-        private C5.TreeDictionary<double, Centroid> _centroids;
+        private SortedSet<Centroid> _centroids;
         private static Random _rand;
         private double _count;
 
@@ -72,7 +71,7 @@ namespace StatsLib {
         /// <returns>A T-Digest created by merging the specified T-Digests</returns>
         public static TDigest Merge(TDigest a, TDigest b) {
             TDigest merged = new TDigest();
-            Centroid[] combined = a._centroids.Values.Concat(b._centroids.Values).ToArray();
+            Centroid[] combined = a._centroids.Concat(b._centroids).ToArray();
             combined.Shuffle();
             foreach (var c in combined) {
                 merged.Add(c.Mean, c.Count);
@@ -94,7 +93,7 @@ namespace StatsLib {
             if (accuracy <= 0) throw new ArgumentOutOfRangeException("Accuracy must be greater than 0");
             if (compression < 15) throw new ArgumentOutOfRangeException("Compression constant must be 15 or greater");
             
-            _centroids = new TreeDictionary<double, Centroid>();
+            _centroids = new SortedSet<Centroid>(CentroidMeanComparer.Instance);
             _rand = new Random();
             _count = 0;
             Accuracy = accuracy;
@@ -126,13 +125,14 @@ namespace StatsLib {
                     Mean = BitConverter.ToDouble(serialized, i * 16 + 48),
                     Count = BitConverter.ToDouble(serialized, i * 16 + 8 + 48)
                 })
-                .Select(d => new Centroid(d.Mean, d.Count));
+                .Select(d => new Centroid(d.Mean, d.Count))
+                .ToList();
 
-            var kvPairs = centroids
-                .Select(c => new C5.KeyValuePair<double, Centroid>(c.Mean, c))
-                .ToArray();
-
-            _centroids.AddAll(kvPairs);
+            foreach (var centroid in centroids) {
+                if (!_centroids.Add(centroid)) {
+                    throw new ArgumentException("Serialized data is invalid or corrupted");
+                }
+            }
             _count = centroids.Sum(c => c.Count);
         }
 
@@ -161,7 +161,7 @@ namespace StatsLib {
             }
 
             if (_centroids.Count == 0) {
-                _centroids.Add(value, new Centroid(value, weight));
+                _centroids.Add(new Centroid(value, weight));
                 return;
             }
 
@@ -179,10 +179,7 @@ namespace StatsLib {
                 var cData = candidates[_rand.Next() % candidates.Count];
                 var delta_w = Math.Min(cData.Threshold - cData.Centroid.Count, weight);
 
-                double oldMean;
-                if (cData.Centroid.Update(delta_w, value, out oldMean)) {
-                    ReInsertCentroid(oldMean, cData.Centroid);
-                }
+                UpdateCentroid(cData.Centroid, delta_w, value);
 
                 weight -= delta_w;
                 candidates.Remove(cData);
@@ -191,12 +188,12 @@ namespace StatsLib {
             if (weight > 0) {
                 var toAdd = new Centroid(value, weight);
 
-                if (_centroids.FindOrAdd(value, ref toAdd)) {
-                    double oldMean;
-
-                    if (toAdd.Update(weight, toAdd.Mean, out oldMean)) {
-                        ReInsertCentroid(oldMean, toAdd);
-                    }                        
+                Centroid existing;
+                if (TryGetCentroid(value, out existing)) {
+                    UpdateCentroid(existing, weight, value);
+                }
+                else {
+                    _centroids.Add(toAdd);
                 }
             }
 
@@ -221,7 +218,7 @@ namespace StatsLib {
 
             if (_centroids.Count == 1)
             {
-                return _centroids.First().Value.Mean;
+                return _centroids.First().Mean;
             }
 
             double index = quantile * _count;
@@ -234,8 +231,8 @@ namespace StatsLib {
                 return Max;
             }
 
-            Centroid currentNode = _centroids.First().Value;
-            Centroid lastNode = _centroids.Last().Value;
+            Centroid currentNode = _centroids.First();
+            Centroid lastNode = _centroids.Last();
             double currentWeight = currentNode.Count;
             if (currentWeight == 2 && index <= 2)
             {
@@ -243,7 +240,7 @@ namespace StatsLib {
                 return 2 * currentNode.Mean - Min;
             }
 
-            if (_centroids.Last().Value.Count == 2 && index > Count - 2)
+            if (_centroids.Last().Count == 2 && index > Count - 2)
             {
                 // likewise for last centroid
                 return 2 * lastNode.Mean - Max;
@@ -256,7 +253,7 @@ namespace StatsLib {
                 return WeightedAvg(Min, weightSoFar - index, currentNode.Mean, index - 1);
             }
 
-            foreach (Centroid nextNode in _centroids.Values.Skip(1))
+            foreach (Centroid nextNode in _centroids.Skip(1))
             {
                 double nextWeight = nextNode.Count;
                 double dw = (currentWeight + nextWeight) / 2.0;
@@ -317,7 +314,7 @@ namespace StatsLib {
         /// <returns>An array of objects that contain a value (x-axis) and a count (y-axis) 
         /// which can be used to plot a distribution of the data set</returns>
         public DistributionPoint[] GetDistribution() {
-            return _centroids.Values
+            return _centroids
                 .Select(c => new DistributionPoint(c.Mean, c.Count))
                 .ToArray();
         }
@@ -327,12 +324,12 @@ namespace StatsLib {
         /// </summary>
         /// <returns></returns>
         public Byte[] Serialize() {
-            var count = _centroids.Values.Sum(c => c.Count);
+            var count = _centroids.Sum(c => c.Count);
 
             var fields = new[] { _newAvg, _oldAvg, Accuracy, CompressionConstant, Min, Max }
                 .SelectMany(f => BitConverter.GetBytes(f));
 
-            var data = _centroids.Values
+            var data = _centroids
                 .SelectMany(c => BitConverter.GetBytes(c.Mean).Concat(BitConverter.GetBytes(c.Count)));
 
             return fields
@@ -342,7 +339,7 @@ namespace StatsLib {
 
         private bool Compress() {
             TDigest newTDigest = new TDigest(Accuracy, CompressionConstant);
-            List<Centroid> temp = _centroids.Values.ToList();
+            List<Centroid> temp = _centroids.ToList();
             temp.Shuffle();
 
             foreach (Centroid centroid in temp) {
@@ -357,7 +354,7 @@ namespace StatsLib {
         private double ComputeCentroidQuantile(Centroid centroid) {
             double sum = 0;
 
-            foreach (Centroid c in _centroids.Values) {
+            foreach (Centroid c in _centroids) {
                 if (c.Mean > centroid.Mean) break;
                 sum += c.Count; 
             }
@@ -366,38 +363,54 @@ namespace StatsLib {
             return (centroid.Count / 2 + sum) / denom;
         }
 
-        private IEnumerable<Centroid> GetClosestCentroids(double x) {
-            C5.KeyValuePair<double, Centroid> successor;
-            C5.KeyValuePair<double, Centroid> predecessor;
-
-            if (!_centroids.TryWeakSuccessor(x, out successor)) {
-                yield return _centroids.Predecessor(x).Value;
-                yield break;
+        private IList<Centroid> GetClosestCentroids(double x) {
+            var probe = new Centroid(x, 0);
+            Centroid exact;
+            if (TryGetCentroid(x, out exact)) {
+                return new[] { exact };
             }
 
-            if (successor.Value.Mean == x || !_centroids.TryPredecessor(x, out predecessor)) {
-                yield return successor.Value;
-                yield break;
+            Centroid first = _centroids.Min;
+            if (CentroidMeanComparer.Instance.Compare(probe, first) < 0) {
+                return new[] { first };
             }
 
-            double sDiff = Math.Abs(successor.Value.Mean - x);
-            double pDiff = Math.Abs(successor.Value.Mean - x);
-
-            if (sDiff < pDiff) yield return successor.Value;
-            else if (pDiff < sDiff) yield return predecessor.Value;
-            else {
-                yield return successor.Value;
-                yield return predecessor.Value;
+            Centroid last = _centroids.Max;
+            if (CentroidMeanComparer.Instance.Compare(probe, last) > 0) {
+                return new[] { last };
             }
+
+            Centroid successor = _centroids.GetViewBetween(probe, last).Min;
+            Centroid predecessor = _centroids.GetViewBetween(first, probe).Max;
+            double sDiff = Math.Abs(successor.Mean - x);
+            double pDiff = Math.Abs(predecessor.Mean - x);
+
+            if (sDiff < pDiff) return new[] { successor };
+            if (pDiff < sDiff) return new[] { predecessor };
+            return new[] { successor, predecessor };
+        }
+
+        private bool TryGetCentroid(double mean, out Centroid centroid) {
+            var probe = new Centroid(mean, 0);
+            SortedSet<Centroid> matches = _centroids.GetViewBetween(probe, probe);
+            if (matches.Count == 0) {
+                centroid = null;
+                return false;
+            }
+
+            centroid = matches.Min;
+            return true;
         }
 
         private double GetThreshold(double q) {
             return 4 * _count * Accuracy * q * (1 - q);
         }
 
-        private void ReInsertCentroid(double oldMean, Centroid c) {
-            var ret = _centroids.Remove(oldMean);
-            _centroids.Add(c.Mean, c);
+        private void UpdateCentroid(Centroid c, double weight, double value) {
+            _centroids.Remove(c);
+            double oldMean;
+            c.Update(weight, value, out oldMean);
+            _centroids.Add(c);
         }
     }
 
@@ -426,6 +439,17 @@ namespace StatsLib {
             Mean += delta_w * (value - Mean) / Count;
 
             return oldMean != Mean;
+        }
+    }
+
+    internal sealed class CentroidMeanComparer : IComparer<Centroid> {
+        internal static readonly CentroidMeanComparer Instance = new CentroidMeanComparer();
+
+        private CentroidMeanComparer() {
+        }
+
+        public int Compare(Centroid x, Centroid y) {
+            return x.Mean.CompareTo(y.Mean);
         }
     }
 }

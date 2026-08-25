@@ -4,6 +4,8 @@
 
 The Nuget package for this Implementation can be found <a href="https://www.nuget.org/packages/TDigest/">here</a>
 
+The library targets .NET Framework 4.5 and 4.7.2, .NET Standard 2.0, .NET 8, and .NET 10.
+
 The T-Digest white paper can be found <a href="https://github.com/tdunning/t-digest/blob/master/docs/t-digest-paper/histo.pdf">here</a>
 
 Example Code:
