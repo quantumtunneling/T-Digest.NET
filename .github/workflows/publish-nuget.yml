@@ -1,0 +1,37 @@
+name: Publish NuGet package
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - TDigest/**
+      - README.md
+      - .github/workflows/publish-nuget.yml
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test TDigest.Tests/TDigest.Tests.csproj --configuration Release --framework net10.0
+
+      - name: Pack
+        run: dotnet pack TDigest/TDigest.csproj --configuration Release --output artifacts
+
+      - name: Publish
+        run: |
+          for package in artifacts/*.nupkg; do
+            dotnet nuget push "$package" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}

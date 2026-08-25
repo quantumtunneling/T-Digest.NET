@@ -25,6 +25,20 @@ namespace StatsLib.Tests {
         }
 
         [TestMethod]
+        public void AddingValuesCanReorderCentroidsWithoutInvalidatingEnumeration()
+        {
+            var digest = new TDigest(.001);
+
+            for (var i = 0; i < 100000; i++)
+            {
+                digest.Add((i * 7919) % 10000);
+            }
+
+            Assert.AreEqual(100000, digest.Count);
+            Assert.IsTrue(digest.Quantile(.5) >= 0);
+        }
+
+        [TestMethod]
         public void TestUniformDistribution() {
             Random r = new Random();
 
@@ -205,6 +219,17 @@ namespace StatsLib.Tests {
             var areEqual = !differences.Any();
 
             Assert.IsTrue(areEqual, "Serialized TDigest is not the same as original");
+        }
+
+        [TestMethod]
+        public void DeserializationRejectsDuplicateCentroidMeans() {
+            byte[] serialized = new double[] {
+                0, 0, .02, 25, 1, 1,
+                1, 2,
+                1, 3
+            }.SelectMany(BitConverter.GetBytes).ToArray();
+
+            Assert.ThrowsException<ArgumentException>(() => new TDigest(serialized));
         }
 
         private double GetAvgPercentileError(IList<double> all, TDigest digest) {
